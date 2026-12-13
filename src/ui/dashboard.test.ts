@@ -324,6 +324,21 @@ describe("renderDashboard", () => {
       open.mockRestore();
     });
 
+    it("says when the ride went up with the default bike, and opens it so the rider can take it off", async () => {
+      const send = vi.fn(async (): Promise<StravaOutcome> => ({ kind: "bikeKept", activityUrl: ACTIVITY }));
+      const open = vi.spyOn(window, "open").mockImplementation(() => null);
+      const button = stravaControl(withStrava(send))!;
+      button.click();
+      await settle();
+      expect(button.textContent).toContain("bike kept");
+      expect(button.title).toMatch(/default bike/);
+
+      button.click();
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(open).toHaveBeenCalledWith(ACTIVITY, "_blank", "noopener");
+      open.mockRestore();
+    });
+
     it("on a conflict links to the other copy once, then sends again", async () => {
       const OTHER = "https://www.strava.com/activities/7";
       const send = vi

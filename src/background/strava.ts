@@ -23,9 +23,10 @@ const TOKEN = `${STRAVA_ORIGIN}/oauth/token`;
 const DEAUTHORIZE = `${STRAVA_ORIGIN}/oauth/deauthorize`;
 const ACTIVITIES = `${STRAVA_ORIGIN}/api/v3/activities`;
 /**
- * Upload, and read back one activity: the one a "duplicate" names, to tell our own
- * earlier upload from another app's copy. `read_all`, because a rider whose default
- * is "Only You" has nothing `activity:read` can see.
+ * Upload, take the default bike off the new ride, and read back one activity: the
+ * one a "duplicate" names, to tell our own earlier upload from another app's copy.
+ * `activity:write` covers the upload, its status and the bike. `read_all`, because a
+ * rider whose default is "Only You" has nothing `activity:read` can see.
  */
 const SCOPES = ["activity:write", "activity:read_all"];
 
@@ -202,16 +203,40 @@ function fromBase64(text: string): Uint8Array<ArrayBuffer> {
 }
 
 /**
- * What one status response says: a finished upload, a failure, the activity a
- * "duplicate" collided with (whose it is still to be found out), or null while
- * Strava is processing.
+ * What one status response says: the activity a finished upload made, a failure,
+ * the activity a "duplicate" collided with (whose it is still to be found out), or
+ * null while Strava is processing.
  */
-function settled(status: UploadStatus): StravaOutcome | { collidedWith: number } | null {
+function settled(status: UploadStatus): { made: number } | { kind: "failed" } | { collidedWith: number } | null {
   if (status.error) {
     const existing = duplicateOf(status.error);
     return existing ? { collidedWith: existing } : { kind: "failed" };
   }
-  return status.activity_id ? { kind: "uploaded", activityUrl: activityUrl(status.activity_id) } : null;
+  return status.activity_id ? { made: status.activity_id } : null;
+}
+
+/**
+ * Take the bike off a ride this upload just made. Strava gives every new activity
+ * the athlete's default bike, a bike they ride outdoors rather than the Matrix, and
+ * the upload request has no field for gear. So it is a second request, which
+ * `activity:write` covers.
+ *
+ * The ride is on Strava either way, so a refusal here never fails the send: the
+ * outcome says the bike stayed, and the button says so. No second sign-in on a 401
+ * either: the token was good a moment ago, and a consent page for a bike is too much.
+ */
+async function withoutBike(deps: StravaDeps, tokens: StravaTokens, id: number): Promise<StravaOutcome> {
+  try {
+    const response = await deps.fetch(`${ACTIVITIES}/${id}`, {
+      method: "PUT",
+      headers: { ...bearer(tokens), "Content-Type": "application/json" },
+      body: JSON.stringify({ gear_id: "none" }),
+    });
+    if (response.ok) return { kind: "uploaded", activityUrl: activityUrl(id) };
+  } catch {
+    // Offline between the two requests: the ride is up, the bike stayed.
+  }
+  return { kind: "bikeKept", activityUrl: activityUrl(id) };
 }
 
 /**
@@ -279,7 +304,11 @@ async function upload(deps: StravaDeps, app: StravaApp, message: UploadMessage):
   let status = (await sent.response.json()) as UploadStatus;
   for (let attempt = 0; ; attempt += 1) {
     const outcome = settled(status);
-    if (outcome) return "collidedWith" in outcome ? collision(deps, app, tokens, outcome.collidedWith, message) : outcome;
+    if (outcome) {
+      if ("made" in outcome) return withoutBike(deps, tokens, outcome.made);
+      if ("collidedWith" in outcome) return collision(deps, app, tokens, outcome.collidedWith, message);
+      return outcome;
+    }
     if (attempt === POLL_ATTEMPTS) return { kind: "processing" };
     if (typeof status.id !== "number") return { kind: "failed" };
     await deps.sleep(POLL_INTERVAL_MS);

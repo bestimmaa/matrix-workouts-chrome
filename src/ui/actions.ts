@@ -16,11 +16,13 @@ import { el } from "./svg.js";
  * Strava app to sign in with yet, `cancelled` that the rider did not connect, and
  * `processing` that Strava took the file but had not finished with it in time.
  * `duplicate` is this ride, already uploaded; `conflict` is another app's copy of it
- * (an Apple Watch ride, say) that Strava refused this one for. Either way the
- * activity's address comes with it, so the view knows nothing about Strava's URLs.
+ * (an Apple Watch ride, say) that Strava refused this one for. `bikeKept` is an
+ * upload that worked but kept the athlete's default bike, because Strava refused to
+ * take it off. Each of those comes with the activity's address, so the view knows
+ * nothing about Strava's URLs.
  */
 export type StravaOutcome =
-  | { kind: "uploaded" | "duplicate" | "conflict"; activityUrl: string }
+  | { kind: "uploaded" | "bikeKept" | "duplicate" | "conflict"; activityUrl: string }
   | { kind: "setup" | "cancelled" | "processing" | "failed" };
 
 /** What the button says, visibly and aloud, when an upload did not end on Strava. */
@@ -151,6 +153,8 @@ export function exportButton(workout: Workout): HTMLButtonElement {
  * identifies the account or the machine. Once Strava has the ride, the button opens
  * it there instead of sending it again. A ride Strava already has (the same file sent
  * twice) counts as sent: Strava names the activity, and that is where the button goes.
+ * So does a ride that went up but kept the athlete's default bike: the button says
+ * so, and opening the ride is how the rider takes the bike off.
  *
  * A conflict is different: Strava refused the ride because another app's copy is
  * there. The button says so and its next click opens that copy, so the rider can
@@ -184,6 +188,11 @@ export function stravaButton(workout: Workout, send: () => Promise<StravaOutcome
           activityUrl = outcome.activityUrl;
           action.button.title = "Open this ride on Strava.";
           action.say(outcome.kind === "uploaded" ? "On Strava" : "Already on Strava", "Open this ride on Strava");
+        } else if (outcome.kind === "bikeKept") {
+          activityUrl = outcome.activityUrl;
+          action.button.title =
+            "The ride is on Strava, but Strava kept your default bike on it. Open it to take the bike off.";
+          action.say("On Strava, bike kept", "On Strava, but with your default bike. Open this ride on Strava");
         } else if (outcome.kind === "conflict") {
           conflictUrl = outcome.activityUrl;
           action.button.title =

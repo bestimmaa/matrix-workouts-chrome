@@ -75,6 +75,9 @@ const DEAUTHORIZE = "https://www.strava.com/oauth/deauthorize";
 const CONNECTED = { [APP_KEY]: APP, [TOKENS_KEY]: FRESH };
 /** An upload Strava finished at once, as activity 5. */
 const DONE: Reply = { status: 201, body: { id: 1, activity_id: 5, error: null } };
+/** The API address of an activity, which the bike is taken off through. */
+const ACTIVITY = (id: number) => `https://www.strava.com/api/v3/activities/${id}`;
+const UPDATED: Reply = { status: 200, body: { id: 5, gear_id: null } };
 const activity = (id: number) => `https://www.strava.com/activities/${id}`;
 const tokenReply = (access: string): Reply => ({
   status: 200,
@@ -125,6 +128,7 @@ describe("uploadRide", () => {
           { status: 200, body: { id: 77, activity_id: null, error: null } },
           { status: 200, body: { id: 77, activity_id: 999, error: null } },
         ],
+        [ACTIVITY(999)]: [UPDATED],
       },
     });
     expect(await uploadRide(deps, MESSAGE)).toEqual({ kind: "uploaded", activityUrl: activity(999) });
@@ -139,7 +143,41 @@ describe("uploadRide", () => {
     const file = form.get("file") as File;
     expect(file.name).toBe("matrix-workout-x.fit");
     expect(new Uint8Array(await file.arrayBuffer())).toEqual(new Uint8Array([0x0e, 0x10, 0x46, 0x49, 0x54]));
-    expect(calls.map((c) => c.url)).toEqual([UPLOADS, `${UPLOADS}/77`, `${UPLOADS}/77`]);
+    expect(calls.map((c) => c.url)).toEqual([UPLOADS, `${UPLOADS}/77`, `${UPLOADS}/77`, ACTIVITY(999)]);
+  });
+
+  /*
+   * Strava gives every new ride the athlete's default bike (the rider's gravel bike,
+   * not the Matrix), and the upload has no field for gear, so the new ride is
+   * updated straight after. A refusal there leaves the ride up, with the bike.
+   */
+  it("takes the default bike off the ride it just made", async () => {
+    const { deps, calls } = harness({ stored: CONNECTED, replies: { [UPLOADS]: [DONE], [ACTIVITY(5)]: [UPDATED] } });
+    expect(await uploadRide(deps, MESSAGE)).toEqual({ kind: "uploaded", activityUrl: activity(5) });
+    const put = calls.at(-1)!;
+    expect(put.url).toBe(ACTIVITY(5));
+    expect(put.init.method).toBe("PUT");
+    const headers = put.init.headers as Record<string, string>;
+    expect(headers["Authorization"]).toBe("Bearer AT");
+    expect(headers["Content-Type"]).toBe("application/json");
+    expect(JSON.parse(put.init.body as string)).toEqual({ gear_id: "none" });
+  });
+
+  it.each([
+    ["refuses", { status: 403 }],
+    ["asks for a new sign-in", { status: 401 }],
+    ["fails", { status: 500 }],
+  ] as const)("says the bike stayed, not that the send failed, when the update %s", async (_, reply) => {
+    const { deps, authorized } = harness({ stored: CONNECTED, replies: { [UPLOADS]: [DONE], [ACTIVITY(5)]: [reply] } });
+    expect(await uploadRide(deps, MESSAGE)).toEqual({ kind: "bikeKept", activityUrl: activity(5) });
+    // The token was good for the upload a moment ago: no consent page for a bike.
+    expect(authorized).toEqual([]);
+  });
+
+  it("says the bike stayed when the update never reaches Strava", async () => {
+    // No reply queued: the stand-in throws, as fetch does offline.
+    const { deps } = harness({ stored: CONNECTED, replies: { [UPLOADS]: [DONE] } });
+    expect(await uploadRide(deps, MESSAGE)).toEqual({ kind: "bikeKept", activityUrl: activity(5) });
   });
 
   it("signs in on first use, keeps the tokens and drops the profile", async () => {
@@ -148,6 +186,7 @@ describe("uploadRide", () => {
       replies: {
         [TOKEN]: [tokenReply("NEW")],
         [UPLOADS]: [DONE],
+        [ACTIVITY(5)]: [UPDATED],
       },
     });
     expect(await uploadRide(deps, MESSAGE)).toEqual({ kind: "uploaded", activityUrl: activity(5) });
@@ -165,6 +204,7 @@ describe("uploadRide", () => {
       replies: {
         [TOKEN]: [tokenReply("REFRESHED")],
         [UPLOADS]: [DONE],
+        [ACTIVITY(5)]: [UPDATED],
       },
     });
     await uploadRide(deps, MESSAGE);
@@ -179,6 +219,7 @@ describe("uploadRide", () => {
       replies: {
         [TOKEN]: [tokenReply("AGAIN")],
         [UPLOADS]: [{ status: 401 }, DONE],
+        [ACTIVITY(5)]: [UPDATED],
       },
     });
     expect(await uploadRide(deps, MESSAGE)).toEqual({ kind: "uploaded", activityUrl: activity(5) });
@@ -218,7 +259,7 @@ describe("uploadRide", () => {
         ...extra,
       },
     });
-  const NAMED = "https://www.strava.com/api/v3/activities/20735485020";
+  const NAMED = ACTIVITY(20735485020);
 
   it.each([
     ["our own earlier upload", "matrix-workout-x.fit", "duplicate"],

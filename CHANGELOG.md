@@ -85,6 +85,10 @@ The version history source of truth is git tags in the format `vMAJOR.MINOR.PATC
 - The options page no longer overwrites a Client ID or Secret the rider is typing
   when the worker writes Strava's tokens — the first upload connecting, or a token
   refresh, in another tab. Only a change to the app itself refills the fields.
+- *Send to Strava* no longer leaves the athlete's default bike on the ride. Strava
+  puts it on every new activity and the upload cannot set gear, so the worker clears
+  it on the new activity straight after. If Strava refuses, the ride stays up and
+  the button says "On Strava, bike kept".
 
 ### Removed
 

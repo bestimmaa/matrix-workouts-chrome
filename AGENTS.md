@@ -711,7 +711,8 @@ someone other than jfit.co. What keeps the exception narrow:
   code that reads or writes the Strava storage. The athlete profile in Strava's
   token response is dropped.
 - **Asks for `activity:write` and `activity:read_all`, and reads one activity.**
-  Write covers the upload and its status. Read is used for one request only: the
+  Write covers the upload, its status, and taking the bike off the new ride (below).
+  Read is used for one request only: the
   activity a "duplicate" names, to see whether it is ours (below). It is
   `read_all` because a rider whose default is "Only You" has nothing
   `activity:read` can see. Unticking either on the consent page counts as declining.
@@ -728,6 +729,15 @@ by `workoutTitle`. Strava's streams matched the record on every figure compared:
 distance equal to the series' end (1910 s / 16,109.5 m, 2700 s / 21,887 m). Where the
 console's summary says more (32:02 / 16.21 km on the 26 Oct ride), Strava shows the
 series. That is core's "the track is the series" rule, not a loss in the upload.
+
+**A new ride has no bike.** Strava puts the athlete's default bike on every new
+activity, and the rider's default is a bike they ride outdoors, not the Matrix. The
+upload request has no gear field, so once the upload has an activity the worker sends
+`PUT /api/v3/activities/{id}` with `{"gear_id":"none"}`. The ride is on Strava either
+way, so a refusal there never fails the send: the outcome is `bikeKept`, the button
+says "On Strava, bike kept" and opens the ride, where the rider takes the bike off.
+No second sign-in for it on a 401. Only a ride this upload made is touched, never the
+activity a "duplicate" names.
 
 **The watch ride is a duplicate, and the API cannot fix that.** The rider's watch
 already sends each ride to Strava. Usually Strava takes our upload beside it, but
