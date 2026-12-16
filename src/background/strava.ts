@@ -224,8 +224,14 @@ function settled(status: UploadStatus): { made: number } | { kind: "failed" } | 
  * The ride is on Strava either way, so a refusal here never fails the send: the
  * outcome says the bike stayed, and the button says so. No second sign-in on a 401
  * either: the token was good a moment ago, and a consent page for a bike is too much.
+ *
+ * Why it stayed goes two places, because a refusal here cannot be reproduced from
+ * outside: the same request with another app's token works. The page gets the HTTP
+ * status alone, which quotes nothing; the worker's console gets Strava's answer too,
+ * which stays in the worker like every other Strava error text.
  */
 async function withoutBike(deps: StravaDeps, tokens: StravaTokens, id: number): Promise<StravaOutcome> {
+  let refusal: string;
   try {
     const response = await deps.fetch(`${ACTIVITIES}/${id}`, {
       method: "PUT",
@@ -233,10 +239,15 @@ async function withoutBike(deps: StravaDeps, tokens: StravaTokens, id: number): 
       body: JSON.stringify({ gear_id: "none" }),
     });
     if (response.ok) return { kind: "uploaded", activityUrl: activityUrl(id) };
-  } catch {
-    // Offline between the two requests: the ride is up, the bike stayed.
+    refusal = String(response.status);
+    const answer = await response.text().catch(() => "");
+    console.warn(`Strava kept the bike on activity ${id}: PUT answered ${response.status}`, answer.slice(0, 500));
+  } catch (error) {
+    // Offline between the two requests, or the request never left: the ride is up, the bike stayed.
+    refusal = "no answer";
+    console.warn(`Strava kept the bike on activity ${id}: the PUT got no answer`, error);
   }
-  return { kind: "bikeKept", activityUrl: activityUrl(id) };
+  return { kind: "bikeKept", activityUrl: activityUrl(id), refusal };
 }
 
 /**

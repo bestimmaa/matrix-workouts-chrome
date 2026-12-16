@@ -325,13 +325,14 @@ describe("renderDashboard", () => {
     });
 
     it("says when the ride went up with the default bike, and opens it so the rider can take it off", async () => {
-      const send = vi.fn(async (): Promise<StravaOutcome> => ({ kind: "bikeKept", activityUrl: ACTIVITY }));
+      const send = vi.fn(async (): Promise<StravaOutcome> => ({ kind: "bikeKept", activityUrl: ACTIVITY, refusal: "403" }));
       const open = vi.spyOn(window, "open").mockImplementation(() => null);
       const button = stravaControl(withStrava(send))!;
       button.click();
       await settle();
       expect(button.textContent).toContain("bike kept");
       expect(button.title).toMatch(/default bike/);
+      expect(button.title).toContain("(it answered 403)");
 
       button.click();
       expect(send).toHaveBeenCalledTimes(1);

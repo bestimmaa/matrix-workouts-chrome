@@ -736,6 +736,9 @@ upload request has no gear field, so once the upload has an activity the worker 
 `PUT /api/v3/activities/{id}` with `{"gear_id":"none"}`. The ride is on Strava either
 way, so a refusal there never fails the send: the outcome is `bikeKept`, the button
 says "On Strava, bike kept" and opens the ride, where the rider takes the bike off.
+Its tooltip names the HTTP status Strava answered (or "no answer"), and the worker's
+console logs Strava's reply: on 17 Dec 2026 the extension's PUT was refused while the
+same request with the bulk-upload skill's token worked, and nothing recorded why.
 No second sign-in for it on a 401. Only a ride this upload made is touched, never the
 activity a "duplicate" names.
 

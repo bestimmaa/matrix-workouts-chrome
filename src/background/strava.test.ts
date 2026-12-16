@@ -169,7 +169,12 @@ describe("uploadRide", () => {
     ["fails", { status: 500 }],
   ] as const)("says the bike stayed, not that the send failed, when the update %s", async (_, reply) => {
     const { deps, authorized } = harness({ stored: CONNECTED, replies: { [UPLOADS]: [DONE], [ACTIVITY(5)]: [reply] } });
-    expect(await uploadRide(deps, MESSAGE)).toEqual({ kind: "bikeKept", activityUrl: activity(5) });
+    // The status alone reaches the page; Strava's own words stay in the worker's console.
+    expect(await uploadRide(deps, MESSAGE)).toEqual({
+      kind: "bikeKept",
+      activityUrl: activity(5),
+      refusal: String(reply.status),
+    });
     // The token was good for the upload a moment ago: no consent page for a bike.
     expect(authorized).toEqual([]);
   });
@@ -177,7 +182,7 @@ describe("uploadRide", () => {
   it("says the bike stayed when the update never reaches Strava", async () => {
     // No reply queued: the stand-in throws, as fetch does offline.
     const { deps } = harness({ stored: CONNECTED, replies: { [UPLOADS]: [DONE] } });
-    expect(await uploadRide(deps, MESSAGE)).toEqual({ kind: "bikeKept", activityUrl: activity(5) });
+    expect(await uploadRide(deps, MESSAGE)).toEqual({ kind: "bikeKept", activityUrl: activity(5), refusal: "no answer" });
   });
 
   it("signs in on first use, keeps the tokens and drops the profile", async () => {
