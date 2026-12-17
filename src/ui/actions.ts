@@ -24,7 +24,7 @@ import { el } from "./svg.js";
  */
 export type StravaOutcome =
   | { kind: "uploaded" | "duplicate" | "conflict"; activityUrl: string }
-  | { kind: "bikeKept"; activityUrl: string; refusal?: string }
+  | { kind: "bikeKept"; activityUrl: string; refusal: string }
   | { kind: "setup" | "cancelled" | "processing" | "failed" };
 
 /** What the button says, visibly and aloud, when an upload did not end on Strava. */
@@ -193,9 +193,8 @@ export function stravaButton(workout: Workout, send: () => Promise<StravaOutcome
         } else if (outcome.kind === "bikeKept") {
           activityUrl = outcome.activityUrl;
           action.button.title =
-            "The ride is on Strava, but Strava kept your default bike on it" +
-            (outcome.refusal ? ` (it answered ${outcome.refusal})` : "") +
-            ". Open it to take the bike off.";
+            `The ride is on Strava, but Strava kept your default bike on it (it answered ${outcome.refusal}). ` +
+            "Open it to take the bike off.";
           action.say("On Strava, bike kept", "On Strava, but with your default bike. Open this ride on Strava");
         } else if (outcome.kind === "conflict") {
           conflictUrl = outcome.activityUrl;

@@ -69,7 +69,7 @@ describe("the options page", () => {
   it("shows a connection the worker made, without touching what the rider is typing", async () => {
     field("clientSecret").value = "rotated-but-not-saved";
     // An upload in another tab signs in: the worker writes the tokens, not the app.
-    await chrome.storage.local.set({ [TOKENS_KEY]: { accessToken: "AT", refreshToken: "RT", expiresAt: 4102444800 } });
+    await chrome.storage.local.set({ [TOKENS_KEY]: { accessToken: "AT", refreshToken: "RT", expiresAt: 4102444800, scope: "read,activity:write,activity:read_all" } });
     await settle();
     expect(text("status")).toMatch(/^Connected/);
     expect(field("clientSecret").value).toBe("rotated-but-not-saved");

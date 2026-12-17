@@ -3,7 +3,7 @@ import {
   APP_KEY,
   TOKENS_KEY,
   authorizeUrl,
-  codeFromRedirect,
+  grantFromRedirect,
   connection,
   disconnect,
   duplicateOf,
@@ -86,7 +86,7 @@ const tokenReply = (access: string): Reply => ({
   body: { access_token: access, refresh_token: `R-${access}`, expires_at: NOW_S + 21600, athlete: { firstname: "x" } },
 });
 
-describe("authorizeUrl and codeFromRedirect", () => {
+describe("authorizeUrl and grantFromRedirect", () => {
   it("asks for upload permission and nothing else", () => {
     const url = new URL(authorizeUrl("12345", REDIRECT));
     expect(url.origin + url.pathname).toBe("https://www.strava.com/oauth/authorize");
@@ -98,10 +98,10 @@ describe("authorizeUrl and codeFromRedirect", () => {
   });
 
   it("takes the code only when both scopes were granted", () => {
-    expect(codeFromRedirect(`${REDIRECT}?code=abc&scope=read,activity:write,activity:read_all`)).toBe("abc");
-    expect(codeFromRedirect(`${REDIRECT}?code=abc&scope=read,activity:write`)).toBeNull();
-    expect(codeFromRedirect(`${REDIRECT}?code=abc&scope=read`)).toBeNull();
-    expect(codeFromRedirect(`${REDIRECT}?error=access_denied`)).toBeNull();
+    expect(grantFromRedirect(`${REDIRECT}?code=abc&scope=${GRANTED}`)).toEqual({ code: "abc", scope: GRANTED });
+    expect(grantFromRedirect(`${REDIRECT}?code=abc&scope=read,activity:write`)).toBeNull();
+    expect(grantFromRedirect(`${REDIRECT}?code=abc&scope=read`)).toBeNull();
+    expect(grantFromRedirect(`${REDIRECT}?error=access_denied`)).toBeNull();
   });
 });
 
@@ -350,6 +350,9 @@ describe("connection", () => {
     expect(await connection(harness({ stored: CONNECTED }).deps)).toEqual({ app: APP, connected: true });
     expect(await connection(harness({ stored: { [APP_KEY]: APP } }).deps)).toEqual({ app: APP, connected: false });
     expect(await connection(harness().deps)).toEqual({ app: undefined, connected: false });
+    // A token the next upload will replace with a sign-in is not a connection.
+    const narrow = { [APP_KEY]: APP, [TOKENS_KEY]: { ...FRESH, scope: undefined } };
+    expect(await connection(harness({ stored: narrow }).deps)).toEqual({ app: APP, connected: false });
   });
 });
 

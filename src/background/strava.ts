@@ -105,15 +105,29 @@ export function authorizeUrl(clientId: string, redirectUri: string): string {
 }
 
 /**
- * The code from Strava's redirect, or null when the rider declined. Unticking a box
- * on the consent page still redirects with a code, just without that scope, so the
- * scopes are checked too.
+ * Whether a grant ("read,activity:write,…", as Strava lists it) holds every scope
+ * this asks for.
+ *
+ * A refresh keeps the scopes of the grant it came from, so a token from before a
+ * scope was added never gains it, and Strava does not say so: a token without
+ * `activity:read_all` reads and updates nothing, and every activity answers 404
+ * "Record Not Found". On 17 Dec 2026 that is what kept the bike on every upload.
  */
-export function codeFromRedirect(redirect: string): string | null {
+const holdsScopes = (scope: string | null | undefined): boolean => {
+  const granted = (scope ?? "").split(",");
+  return SCOPES.every((wanted) => granted.includes(wanted));
+};
+
+/**
+ * The code and the scopes granted from Strava's redirect, or null when the rider
+ * declined. Unticking a box on the consent page still redirects with a code, just
+ * without that scope, so the scopes are checked too.
+ */
+export function grantFromRedirect(redirect: string): { code: string; scope: string } | null {
   const params = new URL(redirect).searchParams;
   const code = params.get("code");
-  const granted = (params.get("scope") ?? "").split(",");
-  return code && !params.has("error") && SCOPES.every((scope) => granted.includes(scope)) ? code : null;
+  const scope = params.get("scope");
+  return code && scope && !params.has("error") && holdsScopes(scope) ? { code, scope } : null;
 }
 
 /**
@@ -124,18 +138,6 @@ export function duplicateOf(error: string): number | null {
   const match = /duplicate of\D*?(\d{5,})/i.exec(error);
   return match ? Number(match[1]) : null;
 }
-
-/**
- * Whether tokens carry every scope this asks for. A refresh keeps the scopes of the
- * grant it came from, so a token from before a scope was added never gains it, and
- * Strava does not say so: a token without `activity:read_all` reads and updates
- * nothing, and every activity answers 404 "Record Not Found". On 17 Dec 2026 that
- * is what kept the bike on every upload.
- */
-const holdsScopes = (tokens: StravaTokens): boolean => {
-  const granted = (tokens.scope ?? "").split(",");
-  return SCOPES.every((scope) => granted.includes(scope));
-};
 
 const activityUrl = (id: number): string => `${STRAVA_ORIGIN}/activities/${id}`;
 const bearer = (tokens: StravaTokens) => ({ Authorization: `Bearer ${tokens.accessToken}` });
@@ -179,10 +181,9 @@ async function signIn(deps: StravaDeps, app: StravaApp): Promise<StravaTokens | 
   } catch {
     return null;
   }
-  const code = codeFromRedirect(redirect);
-  if (!code) return null;
-  const scope = new URL(redirect).searchParams.get("scope") ?? undefined;
-  return requestTokens(deps, app, { code, grant_type: "authorization_code" }, scope);
+  const grant = grantFromRedirect(redirect);
+  if (!grant) return null;
+  return requestTokens(deps, app, { code: grant.code, grant_type: "authorization_code" }, grant.scope);
 }
 
 /**
@@ -208,7 +209,7 @@ async function authorized(
  */
 async function accessToken(deps: StravaDeps, app: StravaApp): Promise<StravaTokens | null> {
   const stored = await deps.load<StravaTokens>(TOKENS_KEY);
-  if (stored && holdsScopes(stored)) {
+  if (stored && holdsScopes(stored.scope)) {
     try {
       return await current(deps, app, stored);
     } catch (error) {
@@ -358,10 +359,15 @@ async function upload(deps: StravaDeps, app: StravaApp, message: UploadMessage):
   }
 }
 
-/** For the options page: whether Strava is connected, and if not, whether there is an app to connect with. */
+/**
+ * For the options page: whether Strava is connected, and if not, whether there is an
+ * app to connect with. Tokens without every scope do not count: the next upload
+ * replaces them with a sign-in.
+ */
 export async function connection(deps: StravaDeps): Promise<{ app: StravaApp | undefined; connected: boolean }> {
   const app = await deps.load<StravaApp>(APP_KEY);
-  return { app, connected: (await deps.load<StravaTokens>(TOKENS_KEY)) !== undefined };
+  const tokens = await deps.load<StravaTokens>(TOKENS_KEY);
+  return { app, connected: tokens !== undefined && holdsScopes(tokens.scope) };
 }
 
 /** Keep the rider's app. Tokens belong to the app that issued them, so a different app starts over. */
