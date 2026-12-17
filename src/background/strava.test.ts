@@ -3,7 +3,7 @@ import {
   APP_KEY,
   TOKENS_KEY,
   authorizeUrl,
-  codeFromRedirect,
+  grantFromRedirect,
   connection,
   disconnect,
   duplicateOf,
@@ -68,7 +68,8 @@ function harness(
 }
 
 const APP = { clientId: "12345", clientSecret: "s3cret" };
-const FRESH: StravaTokens = { accessToken: "AT", refreshToken: "RT", expiresAt: NOW_S + 3600 };
+const GRANTED = "read,activity:write,activity:read_all";
+const FRESH: StravaTokens = { accessToken: "AT", refreshToken: "RT", expiresAt: NOW_S + 3600, scope: GRANTED };
 const UPLOADS = "https://www.strava.com/api/v3/uploads";
 const TOKEN = "https://www.strava.com/oauth/token";
 const DEAUTHORIZE = "https://www.strava.com/oauth/deauthorize";
@@ -85,20 +86,22 @@ const tokenReply = (access: string): Reply => ({
   body: { access_token: access, refresh_token: `R-${access}`, expires_at: NOW_S + 21600, athlete: { firstname: "x" } },
 });
 
-describe("authorizeUrl and codeFromRedirect", () => {
+describe("authorizeUrl and grantFromRedirect", () => {
   it("asks for upload permission and nothing else", () => {
     const url = new URL(authorizeUrl("12345", REDIRECT));
     expect(url.origin + url.pathname).toBe("https://www.strava.com/oauth/authorize");
     expect(url.searchParams.get("scope")).toBe("activity:write,activity:read_all");
     expect(url.searchParams.get("redirect_uri")).toBe(REDIRECT);
     expect(url.searchParams.get("response_type")).toBe("code");
+    // "auto" can hand back an older, narrower grant without showing the page.
+    expect(url.searchParams.get("approval_prompt")).toBe("force");
   });
 
   it("takes the code only when both scopes were granted", () => {
-    expect(codeFromRedirect(`${REDIRECT}?code=abc&scope=read,activity:write,activity:read_all`)).toBe("abc");
-    expect(codeFromRedirect(`${REDIRECT}?code=abc&scope=read,activity:write`)).toBeNull();
-    expect(codeFromRedirect(`${REDIRECT}?code=abc&scope=read`)).toBeNull();
-    expect(codeFromRedirect(`${REDIRECT}?error=access_denied`)).toBeNull();
+    expect(grantFromRedirect(`${REDIRECT}?code=abc&scope=${GRANTED}`)).toEqual({ code: "abc", scope: GRANTED });
+    expect(grantFromRedirect(`${REDIRECT}?code=abc&scope=read,activity:write`)).toBeNull();
+    expect(grantFromRedirect(`${REDIRECT}?code=abc&scope=read`)).toBeNull();
+    expect(grantFromRedirect(`${REDIRECT}?error=access_denied`)).toBeNull();
   });
 });
 
@@ -169,7 +172,12 @@ describe("uploadRide", () => {
     ["fails", { status: 500 }],
   ] as const)("says the bike stayed, not that the send failed, when the update %s", async (_, reply) => {
     const { deps, authorized } = harness({ stored: CONNECTED, replies: { [UPLOADS]: [DONE], [ACTIVITY(5)]: [reply] } });
-    expect(await uploadRide(deps, MESSAGE)).toEqual({ kind: "bikeKept", activityUrl: activity(5) });
+    // The status alone reaches the page; Strava's own words stay in the worker's console.
+    expect(await uploadRide(deps, MESSAGE)).toEqual({
+      kind: "bikeKept",
+      activityUrl: activity(5),
+      refusal: String(reply.status),
+    });
     // The token was good for the upload a moment ago: no consent page for a bike.
     expect(authorized).toEqual([]);
   });
@@ -177,7 +185,7 @@ describe("uploadRide", () => {
   it("says the bike stayed when the update never reaches Strava", async () => {
     // No reply queued: the stand-in throws, as fetch does offline.
     const { deps } = harness({ stored: CONNECTED, replies: { [UPLOADS]: [DONE] } });
-    expect(await uploadRide(deps, MESSAGE)).toEqual({ kind: "bikeKept", activityUrl: activity(5) });
+    expect(await uploadRide(deps, MESSAGE)).toEqual({ kind: "bikeKept", activityUrl: activity(5), refusal: "no answer" });
   });
 
   it("signs in on first use, keeps the tokens and drops the profile", async () => {
@@ -195,7 +203,7 @@ describe("uploadRide", () => {
     expect(exchange.get("grant_type")).toBe("authorization_code");
     expect(exchange.get("code")).toBe("CODE");
     expect(exchange.get("client_secret")).toBe("s3cret");
-    expect(store.get(TOKENS_KEY)).toEqual({ accessToken: "NEW", refreshToken: "R-NEW", expiresAt: NOW_S + 21600 });
+    expect(store.get(TOKENS_KEY)).toEqual({ accessToken: "NEW", refreshToken: "R-NEW", expiresAt: NOW_S + 21600, scope: GRANTED });
   });
 
   it("refreshes an expiring token without asking the rider", async () => {
@@ -211,6 +219,36 @@ describe("uploadRide", () => {
     expect(authorized).toEqual([]);
     expect(new URLSearchParams(calls[0]!.init.body as URLSearchParams).get("grant_type")).toBe("refresh_token");
     expect((calls[1]!.init.headers as Record<string, string>)["Authorization"]).toBe("Bearer REFRESHED");
+  });
+
+  it("keeps the granted scopes across a refresh", async () => {
+    const { deps, store } = harness({
+      stored: { [APP_KEY]: APP, [TOKENS_KEY]: { ...FRESH, expiresAt: NOW_S + 60 } },
+      replies: { [TOKEN]: [tokenReply("REFRESHED")], [UPLOADS]: [DONE], [ACTIVITY(5)]: [UPDATED] },
+    });
+    await uploadRide(deps, MESSAGE);
+    expect((store.get(TOKENS_KEY) as StravaTokens).scope).toBe(GRANTED);
+  });
+
+  /*
+   * A refresh keeps the scopes of the grant it came from. On 17 Dec 2026 the stored
+   * token predated activity:read_all: uploads worked, and every activity answered
+   * 404, so the bike stayed on every ride. A token that does not say it holds every
+   * scope is replaced by a new sign-in before anything is sent.
+   */
+  it.each([
+    ["kept before scopes were recorded", undefined],
+    ["granted without read_all", "read,activity:write"],
+  ])("signs in again before uploading with a token %s", async (_, scope) => {
+    const { deps, store, authorized, calls } = harness({
+      stored: { [APP_KEY]: APP, [TOKENS_KEY]: { ...FRESH, scope } },
+      replies: { [TOKEN]: [tokenReply("SCOPED")], [UPLOADS]: [DONE], [ACTIVITY(5)]: [UPDATED] },
+    });
+    expect(await uploadRide(deps, MESSAGE)).toEqual({ kind: "uploaded", activityUrl: activity(5) });
+    expect(authorized).toHaveLength(1);
+    expect(calls[0]!.url).toBe(TOKEN);
+    expect((calls[1]!.init.headers as Record<string, string>)["Authorization"]).toBe("Bearer SCOPED");
+    expect((store.get(TOKENS_KEY) as StravaTokens).scope).toBe(GRANTED);
   });
 
   it("signs in again, once, when Strava revoked the token", async () => {
@@ -312,6 +350,9 @@ describe("connection", () => {
     expect(await connection(harness({ stored: CONNECTED }).deps)).toEqual({ app: APP, connected: true });
     expect(await connection(harness({ stored: { [APP_KEY]: APP } }).deps)).toEqual({ app: APP, connected: false });
     expect(await connection(harness().deps)).toEqual({ app: undefined, connected: false });
+    // A token the next upload will replace with a sign-in is not a connection.
+    const narrow = { [APP_KEY]: APP, [TOKENS_KEY]: { ...FRESH, scope: undefined } };
+    expect(await connection(harness({ stored: narrow }).deps)).toEqual({ app: APP, connected: false });
   });
 });
 

@@ -18,11 +18,13 @@ import { el } from "./svg.js";
  * `duplicate` is this ride, already uploaded; `conflict` is another app's copy of it
  * (an Apple Watch ride, say) that Strava refused this one for. `bikeKept` is an
  * upload that worked but kept the athlete's default bike, because Strava refused to
- * take it off. Each of those comes with the activity's address, so the view knows
- * nothing about Strava's URLs.
+ * take it off; `refusal` is how Strava refused (an HTTP status, or "no answer"). Each
+ * of those comes with the activity's address, so the view knows nothing about
+ * Strava's URLs.
  */
 export type StravaOutcome =
-  | { kind: "uploaded" | "bikeKept" | "duplicate" | "conflict"; activityUrl: string }
+  | { kind: "uploaded" | "duplicate" | "conflict"; activityUrl: string }
+  | { kind: "bikeKept"; activityUrl: string; refusal: string }
   | { kind: "setup" | "cancelled" | "processing" | "failed" };
 
 /** What the button says, visibly and aloud, when an upload did not end on Strava. */
@@ -191,7 +193,8 @@ export function stravaButton(workout: Workout, send: () => Promise<StravaOutcome
         } else if (outcome.kind === "bikeKept") {
           activityUrl = outcome.activityUrl;
           action.button.title =
-            "The ride is on Strava, but Strava kept your default bike on it. Open it to take the bike off.";
+            `The ride is on Strava, but Strava kept your default bike on it (it answered ${outcome.refusal}). ` +
+            "Open it to take the bike off.";
           action.say("On Strava, bike kept", "On Strava, but with your default bike. Open this ride on Strava");
         } else if (outcome.kind === "conflict") {
           conflictUrl = outcome.activityUrl;

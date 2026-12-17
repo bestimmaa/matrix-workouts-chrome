@@ -736,8 +736,19 @@ upload request has no gear field, so once the upload has an activity the worker 
 `PUT /api/v3/activities/{id}` with `{"gear_id":"none"}`. The ride is on Strava either
 way, so a refusal there never fails the send: the outcome is `bikeKept`, the button
 says "On Strava, bike kept" and opens the ride, where the rider takes the bike off.
-No second sign-in for it on a 401. Only a ride this upload made is touched, never the
-activity a "duplicate" names.
+Its tooltip names the HTTP status Strava answered (or "no answer"), and the worker's
+console logs Strava's reply. No second sign-in for it on a 401. Only a ride this
+upload made is touched, never the activity a "duplicate" names.
+
+**Measured 17 Dec 2026: a token keeps the scopes it was first granted.** The rider's
+token predated `activity:read_all`. Refreshing never added it, uploads still worked,
+and every activity answered 404 "Record Not Found", so the bike stayed on every ride
+(and a duplicate could never have been told apart). Strava says 404, not 401, so
+nothing asked to connect again. The tokens now carry the scopes the consent page
+granted, and a token that does not list every scope asked for (including any kept
+before this) is replaced by a sign-in before the upload. The consent page is always
+shown (`approval_prompt=force`): "auto" can hand back an older, narrower grant.
+The options page counts such a token as not connected.
 
 **The watch ride is a duplicate, and the API cannot fix that.** The rider's watch
 already sends each ride to Strava. Usually Strava takes our upload beside it, but

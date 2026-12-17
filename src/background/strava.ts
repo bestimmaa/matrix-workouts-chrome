@@ -44,6 +44,12 @@ export interface StravaTokens {
   refreshToken: string;
   /** Seconds since the epoch, as Strava gives it. */
   expiresAt: number;
+  /**
+   * The scopes Strava granted, as the consent page's redirect listed them; a refresh
+   * keeps the grant it came from. Absent on tokens kept before 17 Dec 2026, which may
+   * be from before `activity:read_all` was asked for.
+   */
+  scope?: string | undefined;
 }
 
 /** The upload as it crosses from the content script: core's `stravaUpload`, with the bytes in base64. */
@@ -90,22 +96,38 @@ export function authorizeUrl(clientId: string, redirectUri: string): string {
     client_id: clientId,
     redirect_uri: redirectUri,
     response_type: "code",
-    approval_prompt: "auto",
+    // "auto" can skip the page and hand back an older, narrower grant; a sign-in is
+    // rare enough to always show it.
+    approval_prompt: "force",
     scope: SCOPES.join(","),
   });
   return `${STRAVA_ORIGIN}/oauth/authorize?${query}`;
 }
 
 /**
- * The code from Strava's redirect, or null when the rider declined. Unticking a box
- * on the consent page still redirects with a code, just without that scope, so the
- * scopes are checked too.
+ * Whether a grant ("read,activity:write,…", as Strava lists it) holds every scope
+ * this asks for.
+ *
+ * A refresh keeps the scopes of the grant it came from, so a token from before a
+ * scope was added never gains it, and Strava does not say so: a token without
+ * `activity:read_all` reads and updates nothing, and every activity answers 404
+ * "Record Not Found". On 17 Dec 2026 that is what kept the bike on every upload.
  */
-export function codeFromRedirect(redirect: string): string | null {
+const holdsScopes = (scope: string | null | undefined): boolean => {
+  const granted = (scope ?? "").split(",");
+  return SCOPES.every((wanted) => granted.includes(wanted));
+};
+
+/**
+ * The code and the scopes granted from Strava's redirect, or null when the rider
+ * declined. Unticking a box on the consent page still redirects with a code, just
+ * without that scope, so the scopes are checked too.
+ */
+export function grantFromRedirect(redirect: string): { code: string; scope: string } | null {
   const params = new URL(redirect).searchParams;
   const code = params.get("code");
-  const granted = (params.get("scope") ?? "").split(",");
-  return code && !params.has("error") && SCOPES.every((scope) => granted.includes(scope)) ? code : null;
+  const scope = params.get("scope");
+  return code && scope && !params.has("error") && holdsScopes(scope) ? { code, scope } : null;
 }
 
 /**
@@ -122,7 +144,12 @@ const bearer = (tokens: StravaTokens) => ({ Authorization: `Bearer ${tokens.acce
 
 class NeedsSignIn extends Error {}
 
-async function requestTokens(deps: StravaDeps, app: StravaApp, grant: Record<string, string>): Promise<StravaTokens> {
+async function requestTokens(
+  deps: StravaDeps,
+  app: StravaApp,
+  grant: Record<string, string>,
+  scope: string | undefined,
+): Promise<StravaTokens> {
   const response = await deps.fetch(TOKEN, {
     method: "POST",
     body: new URLSearchParams({ client_id: app.clientId, client_secret: app.clientSecret, ...grant }),
@@ -133,7 +160,7 @@ async function requestTokens(deps: StravaDeps, app: StravaApp, grant: Record<str
   if (typeof body.access_token !== "string" || typeof body.refresh_token !== "string" || typeof body.expires_at !== "number") {
     throw new Error("Strava's sign-in response was not in the expected shape.");
   }
-  const tokens = { accessToken: body.access_token, refreshToken: body.refresh_token, expiresAt: body.expires_at };
+  const tokens: StravaTokens = { accessToken: body.access_token, refreshToken: body.refresh_token, expiresAt: body.expires_at, scope };
   await deps.save(TOKENS_KEY, tokens);
   return tokens;
 }
@@ -142,7 +169,7 @@ async function requestTokens(deps: StravaDeps, app: StravaApp, grant: Record<str
 function current(deps: StravaDeps, app: StravaApp, tokens: StravaTokens): Promise<StravaTokens> | StravaTokens {
   return tokens.expiresAt - EXPIRY_MARGIN_SECONDS > deps.now() / 1000
     ? tokens
-    : requestTokens(deps, app, { refresh_token: tokens.refreshToken, grant_type: "refresh_token" });
+    : requestTokens(deps, app, { refresh_token: tokens.refreshToken, grant_type: "refresh_token" }, tokens.scope);
 }
 
 /** Ask the rider to connect, from scratch. Null if they declined or closed the window. */
@@ -154,9 +181,9 @@ async function signIn(deps: StravaDeps, app: StravaApp): Promise<StravaTokens | 
   } catch {
     return null;
   }
-  const code = codeFromRedirect(redirect);
-  if (!code) return null;
-  return requestTokens(deps, app, { code, grant_type: "authorization_code" });
+  const grant = grantFromRedirect(redirect);
+  if (!grant) return null;
+  return requestTokens(deps, app, { code: grant.code, grant_type: "authorization_code" }, grant.scope);
 }
 
 /**
@@ -176,10 +203,13 @@ async function authorized(
   return fresh ? { response: await request(fresh), tokens: fresh } : null;
 }
 
-/** A usable token: the stored one, a refreshed one, or a new sign-in when Strava refuses to refresh. */
+/**
+ * A usable token: the stored one, a refreshed one, or a new sign-in when Strava
+ * refuses to refresh or the stored grant lacks a scope.
+ */
 async function accessToken(deps: StravaDeps, app: StravaApp): Promise<StravaTokens | null> {
   const stored = await deps.load<StravaTokens>(TOKENS_KEY);
-  if (stored) {
+  if (stored && holdsScopes(stored.scope)) {
     try {
       return await current(deps, app, stored);
     } catch (error) {
@@ -224,8 +254,14 @@ function settled(status: UploadStatus): { made: number } | { kind: "failed" } | 
  * The ride is on Strava either way, so a refusal here never fails the send: the
  * outcome says the bike stayed, and the button says so. No second sign-in on a 401
  * either: the token was good a moment ago, and a consent page for a bike is too much.
+ *
+ * Why it stayed goes two places, because a refusal here cannot be reproduced from
+ * outside: the same request with another app's token works. The page gets the HTTP
+ * status alone, which quotes nothing; the worker's console gets Strava's answer too,
+ * which stays in the worker like every other Strava error text.
  */
 async function withoutBike(deps: StravaDeps, tokens: StravaTokens, id: number): Promise<StravaOutcome> {
+  let refusal: string;
   try {
     const response = await deps.fetch(`${ACTIVITIES}/${id}`, {
       method: "PUT",
@@ -233,10 +269,15 @@ async function withoutBike(deps: StravaDeps, tokens: StravaTokens, id: number): 
       body: JSON.stringify({ gear_id: "none" }),
     });
     if (response.ok) return { kind: "uploaded", activityUrl: activityUrl(id) };
-  } catch {
-    // Offline between the two requests: the ride is up, the bike stayed.
+    refusal = String(response.status);
+    const answer = await response.text().catch(() => "");
+    console.warn(`Strava kept the bike on activity ${id}: PUT answered ${response.status}`, answer.slice(0, 500));
+  } catch (error) {
+    // Offline between the two requests, or the request never left: the ride is up, the bike stayed.
+    refusal = "no answer";
+    console.warn(`Strava kept the bike on activity ${id}: the PUT got no answer`, error);
   }
-  return { kind: "bikeKept", activityUrl: activityUrl(id) };
+  return { kind: "bikeKept", activityUrl: activityUrl(id), refusal };
 }
 
 /**
@@ -318,10 +359,15 @@ async function upload(deps: StravaDeps, app: StravaApp, message: UploadMessage):
   }
 }
 
-/** For the options page: whether Strava is connected, and if not, whether there is an app to connect with. */
+/**
+ * For the options page: whether Strava is connected, and if not, whether there is an
+ * app to connect with. Tokens without every scope do not count: the next upload
+ * replaces them with a sign-in.
+ */
 export async function connection(deps: StravaDeps): Promise<{ app: StravaApp | undefined; connected: boolean }> {
   const app = await deps.load<StravaApp>(APP_KEY);
-  return { app, connected: (await deps.load<StravaTokens>(TOKENS_KEY)) !== undefined };
+  const tokens = await deps.load<StravaTokens>(TOKENS_KEY);
+  return { app, connected: tokens !== undefined && holdsScopes(tokens.scope) };
 }
 
 /** Keep the rider's app. Tokens belong to the app that issued them, so a different app starts over. */

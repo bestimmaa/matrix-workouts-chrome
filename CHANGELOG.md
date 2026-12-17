@@ -88,7 +88,10 @@ The version history source of truth is git tags in the format `vMAJOR.MINOR.PATC
 - *Send to Strava* no longer leaves the athlete's default bike on the ride. Strava
   puts it on every new activity and the upload cannot set gear, so the worker clears
   it on the new activity straight after. If Strava refuses, the ride stays up and
-  the button says "On Strava, bike kept".
+  the button says "On Strava, bike kept", with Strava's status in its tooltip.
+- A Strava connection from before the extension asked to read activities is renewed:
+  the next *Send to Strava* shows Strava's consent page once. Without it Strava
+  answered every activity with "not found", so the bike stayed on.
 
 ### Removed
 
